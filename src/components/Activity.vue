@@ -12,9 +12,12 @@
     </v-row>
 
     <v-row justify="end" class="activity-new-post-row">
-      <v-btn v-if="canManageActivity" color="primary" prepend-icon="mdi-plus" to="/activity/create">
-        New Post
-      </v-btn>
+      <div v-if="canManageActivity" class="d-flex flex-wrap ga-2">
+        <v-btn variant="outlined" prepend-icon="mdi-printer" to="/activity/photo-print">
+          Print Activity Photos
+        </v-btn>
+        <v-btn color="primary" prepend-icon="mdi-plus" to="/activity/create">New Post</v-btn>
+      </div>
     </v-row>
 
     <!-- FILTERS -->

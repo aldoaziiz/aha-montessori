@@ -200,6 +200,11 @@ const routes: RouteRecordRaw[] = [
     meta: { layout: 'app', requiresAuth: true, allowedRoles: ['admin', 'teacher', 'guardian'] },
   },
   {
+    path: '/activity/photo-print',
+    component: () => import('@/components/ActivityPhotoPrint.vue'),
+    meta: { layout: 'app', requiresAuth: true, allowedRoles: ['admin', 'teacher'] },
+  },
+  {
     path: '/activity/create',
     component: ActivityCreate,
     meta: { layout: 'app', requiresAuth: true, allowedRoles: ['admin', 'teacher'] },

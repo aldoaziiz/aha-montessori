@@ -43,6 +43,12 @@
           no-data-text="No milestone progress reports found."
         >
           <template #item.report_date="{ item }">{{ formatDate(item.report_date) }}</template>
+          <template #item.status="{ item }">
+            <v-chip size="small" :color="item.status === 'published' ? 'success' : 'warning'" variant="tonal">
+              {{ item.status === 'published' ? 'Published' : 'Draft' }}
+            </v-chip>
+          </template>
+          <template #item.published_at="{ item }">{{ item.status === 'published' ? formatDate(item.published_at || item.created_at) : '—' }}</template>
           <template #item.actions="{ item }">
             <v-btn size="small" variant="text" color="primary" @click="openReport(item)">Open</v-btn>
           </template>
@@ -53,7 +59,7 @@
     <v-dialog v-model="createDialog" max-width="1260" scrollable>
       <v-card>
         <v-card-title class="d-flex align-center justify-space-between">
-          <span>Create Milestone Progress Report</span>
+          <span>{{ editingDraftId ? 'Edit Milestone Progress Draft' : 'Create Milestone Progress Report' }}</span>
           <v-btn icon="mdi-close" variant="text" aria-label="Close" @click="createDialog = false" />
         </v-card-title>
         <v-divider />
@@ -155,7 +161,9 @@
                   @click="toggleAreaExpanded(area.id)"
                 >
                   <span class="font-weight-bold">{{ area.name }}</span>
-                  <span class="text-caption text-medium-emphasis area-selection-count">{{ selectedInArea(area) }}/{{ allMilestones(area).length }} selected</span>
+                  <span class="text-caption text-medium-emphasis area-selection-count">
+                    {{ selectedInArea(area) }}/{{ allMilestones(area).length }} selected · {{ selectedProgressCount(area) }}/{{ selectedInArea(area) }} progress
+                  </span>
                   <v-icon :icon="isAreaExpanded(area.id) ? 'mdi-chevron-up' : 'mdi-chevron-down'" size="small" />
                 </button>
               </div>
@@ -167,7 +175,7 @@
                   <div v-else class="milestone-list">
                     <div v-for="group in visibleMilestoneGroups(area)" :key="group.key">
                       <div v-if="group.title" class="subarea-title">{{ group.title }}</div>
-                      <v-row v-for="milestone in group.items" :key="milestone.id" class="milestone-row" align="center" no-gutters>
+                      <v-row :id="`milestone-row-${milestone.id}`" v-for="milestone in group.items" :key="milestone.id" class="milestone-row" align="center" no-gutters>
                         <v-col cols="12" md="8">
                           <v-checkbox
                             :model-value="isMilestoneSelected(milestone.id)"
@@ -230,7 +238,8 @@
           <v-alert v-if="selectionError" type="error" variant="tonal" density="compact" class="mr-auto">{{ selectionError }}</v-alert>
           <v-spacer v-else />
           <v-btn variant="text" :disabled="saving" @click="createDialog = false">Cancel</v-btn>
-          <v-btn color="primary" :loading="saving" @click="saveReport">Create Report</v-btn>
+          <v-btn variant="outlined" color="primary" :loading="saving && saveIntent === 'draft'" :disabled="saving" @click="saveReport('draft')">Save Draft</v-btn>
+          <v-btn color="primary" :loading="saving && saveIntent === 'published'" :disabled="saving" @click="saveReport('published')">{{ editingDraftId ? 'Publish Report' : 'Create & Publish' }}</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -249,6 +258,8 @@
             <v-col cols="12" sm="6"><div class="text-caption text-medium-emphasis">Date of Birth</div>{{ formatDate(activeReport.child_birth_date_snapshot) }}</v-col>
             <v-col cols="12" sm="6"><div class="text-caption text-medium-emphasis">Age at Report</div>{{ activeReport.age_at_report || '—' }}</v-col>
             <v-col cols="12" sm="6"><div class="text-caption text-medium-emphasis">Academic Year</div>{{ activeReport.academic_year }}</v-col>
+            <v-col cols="12" sm="6"><div class="text-caption text-medium-emphasis">Status</div><v-chip size="small" :color="activeReport.status === 'published' ? 'success' : 'warning'" variant="tonal">{{ activeReport.status === 'published' ? 'Published' : 'Draft' }}</v-chip></v-col>
+            <v-col v-if="activeReport.status === 'published'" cols="12" sm="6"><div class="text-caption text-medium-emphasis">Published Date</div>{{ formatDate(activeReport.published_at || activeReport.created_at) }}</v-col>
           </v-row>
           <v-card v-for="area in activeReport.areas" :key="area.id" variant="outlined" class="mb-3">
             <v-card-title class="text-subtitle-1">{{ area.area_name_snapshot }}</v-card-title>
@@ -275,10 +286,14 @@
         </v-card-text>
         <v-divider />
         <v-card-actions class="pa-4">
-          <v-btn color="error" variant="text" prepend-icon="mdi-delete" :loading="deleting" @click="deleteReport">Delete Permanently</v-btn>
+          <v-btn v-if="isReportOwner(activeReport)" color="error" variant="text" prepend-icon="mdi-delete" :loading="deleting" @click="deleteReport">Delete Permanently</v-btn>
           <v-spacer />
           <v-btn variant="text" @click="detailDialog = false">Close</v-btn>
-          <v-btn color="primary" prepend-icon="mdi-file-pdf-box" :loading="downloading" @click="downloadPdf">Download PDF</v-btn>
+          <template v-if="activeReport.status === 'draft' && isReportOwner(activeReport)">
+            <v-btn variant="outlined" color="primary" prepend-icon="mdi-pencil" @click="openDraftForEdit">Continue Draft</v-btn>
+            <v-btn color="primary" prepend-icon="mdi-send-check" :loading="publishing" @click="publishReport">Publish</v-btn>
+          </template>
+          <v-btn v-if="activeReport.status === 'published'" color="primary" prepend-icon="mdi-file-pdf-box" :loading="downloading" @click="downloadPdf">Download PDF</v-btn>
         </v-card-actions>
       </v-card>
     </v-dialog>
@@ -288,7 +303,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import api from '@/services/api'
 
@@ -305,6 +320,7 @@ const loading = ref(false)
 const childrenLoading = ref(false)
 const curriculaLoading = ref(false)
 const saving = ref(false)
+const publishing = ref(false)
 const deleting = ref(false)
 const downloading = ref(false)
 const listError = ref('')
@@ -316,6 +332,8 @@ const endDate = ref('')
 const createDialog = ref(false)
 const detailDialog = ref(false)
 const activeReport = ref<any | null>(null)
+const editingDraftId = ref<number | null>(null)
+const saveIntent = ref<'draft' | 'published'>('draft')
 const snackbar = ref(false)
 const snackbarText = ref('')
 const snackbarColor = ref('success')
@@ -357,6 +375,8 @@ const reportHeaders = [
   { title: 'Curriculum', key: 'curriculum_name_snapshot' },
   { title: 'Report Date', key: 'report_date' },
   { title: 'Created By', key: 'created_by_name' },
+  { title: 'Status', key: 'status' },
+  { title: 'Published Date', key: 'published_at' },
   { title: '', key: 'actions', sortable: false, align: 'end' as const },
 ]
 const progressOptions = [
@@ -403,6 +423,10 @@ const visibleMilestoneGroups = (area: Area) => {
   return groups
 }
 const selectedInArea = (area: Area) => allMilestones(area).filter((item) => isMilestoneSelected(item.id)).length
+const selectedProgressCount = (area: Area) => allMilestones(area).filter((item) =>
+  isMilestoneSelected(item.id) && ['B', 'DB', 'M', 'K'].includes(selectedMilestones[item.id]?.progress),
+).length
+const isReportOwner = (report: any) => Number(report?.created_by) === Number(authStore.user?.id)
 const areaSelectionState = (area: Area) => {
   const total = allMilestones(area).length
   const selected = selectedInArea(area)
@@ -427,6 +451,20 @@ const toggleArea = (area: Area, checked: boolean | null) => {
 const setMilestoneProgress = (id: number, progress: string) => {
   if (selectedMilestones[id]) selectedMilestones[id].progress = progress
   selectionError.value = ''
+}
+const revealMissingProgress = async (missing: { id: number; areaId: number }[]) => {
+  filterAreas.value = []
+  filterProgress.value = []
+  filterAges.value = []
+  expandedAreaIds.value = [...new Set(missing.map((item) => item.areaId))]
+
+  await nextTick()
+  window.setTimeout(() => {
+    document.getElementById(`milestone-row-${missing[0].id}`)?.scrollIntoView({
+      behavior: 'smooth',
+      block: 'center',
+    })
+  }, 350)
 }
 const progressDescription = (value: unknown) => {
   if (typeof value !== 'string') return ''
@@ -502,6 +540,7 @@ const openCreateDialog = async () => {
   const currentDate = todayInApplicationTimeZone()
   const currentAcademicMonth = currentDate.slice(0, 7)
   formError.value = ''
+  editingDraftId.value = null
   resetSelection()
   form.child_id = null
   form.curriculum_id = null
@@ -513,18 +552,32 @@ const openCreateDialog = async () => {
   await loadFormMasters()
   createDialog.value = true
 }
-const saveReport = async () => {
+const saveReport = async (status: 'draft' | 'published') => {
   formError.value = ''
   selectionError.value = ''
+  saveIntent.value = status
+  if (status === 'published' && !window.confirm('After publishing, this report cannot be edited. Publish it now?')) return
   const selected = selectedCount.value
   if (selected === 0) {
     selectionError.value = 'Select at least one milestone before creating the report.'
     return
   }
-  const missingProgress = Object.values(selectedMilestones).some((item) => !['B', 'DB', 'M', 'K'].includes(item.progress))
-  if (missingProgress) {
-    selectionError.value = 'Some selected milestones still have N/A progress. Choose B, DB, M, or K for each one.'
-    showSnackbar('Some selected milestones still need a progress value.', 'error')
+  const missingProgress = (selectedCurriculum.value?.areas ?? []).flatMap((area) =>
+    allMilestones(area)
+      .filter((milestone) => isMilestoneSelected(milestone.id) && !['B', 'DB', 'M', 'K'].includes(selectedMilestones[milestone.id]?.progress))
+      .map((milestone) => ({ id: milestone.id, name: milestone.name, areaId: area.id, areaName: area.name })),
+  )
+  if (missingProgress.length > 0) {
+    const listedMilestones = missingProgress
+      .slice(0, 5)
+      .map((milestone) => `${milestone.areaName} — ${milestone.name}`)
+      .join('; ')
+    const remainingCount = missingProgress.length - 5
+    const remainingText = remainingCount > 0 ? `; and ${remainingCount} more` : ''
+
+    selectionError.value = `Progress is missing for ${missingProgress.length} selected milestone(s): ${listedMilestones}${remainingText}.`
+    showSnackbar(`Progress is missing for ${missingProgress.length} selected milestone(s). The affected areas are now open.`, 'error')
+    await revealMissingProgress(missingProgress)
     return
   }
   const [startYear, startMonth] = academicYearStart.value.split('-').map(Number)
@@ -543,19 +596,29 @@ const saveReport = async () => {
 
   saving.value = true
   try {
-    await api.post('/milestone-reports', {
+    const payload = {
       ...form,
       academic_year_start_month: startMonth,
       academic_year_start_year: startYear,
       academic_year_end_month: endMonth,
       academic_year_end_year: endYear,
       areas,
-    })
+    }
+    if (editingDraftId.value) {
+      await api.put(`/milestone-reports/${editingDraftId.value}`, payload)
+      if (status === 'published') {
+        await api.post(`/milestone-reports/${editingDraftId.value}/publish`)
+      }
+      showSnackbar(status === 'published' ? 'Milestone report published.' : 'Draft saved.')
+    } else {
+      await api.post('/milestone-reports', { ...payload, status })
+      showSnackbar(status === 'published' ? 'Milestone report published.' : 'Milestone report saved as draft.')
+    }
     createDialog.value = false
+    editingDraftId.value = null
     await fetchReports()
-    showSnackbar('Milestone report created.')
   } catch (error) {
-    formError.value = errorMessage(error, 'Failed to create the report.')
+    formError.value = errorMessage(error, editingDraftId.value ? 'Failed to save the draft.' : 'Failed to create the report.')
   } finally {
     saving.value = false
   }
@@ -569,6 +632,52 @@ const openReport = async (item: any) => {
   } catch (error) {
     detailDialog.value = false
     showSnackbar(errorMessage(error, 'Failed to open the report.'), 'error')
+  }
+}
+const openDraftForEdit = async () => {
+  const report = activeReport.value
+  if (!report || report.status !== 'draft' || !isReportOwner(report)) return
+  formError.value = ''
+  resetSelection()
+  await loadFormMasters()
+  if (formError.value) return
+
+  form.child_id = Number(report.child_id)
+  form.curriculum_id = Number(report.curriculum_id)
+  form.report_name = report.report_name
+  form.report_date = String(report.report_date).slice(0, 10)
+  form.teacher_comments = report.teacher_comments ?? ''
+  academicYearStart.value = `${report.academic_year_start_year}-${String(report.academic_year_start_month).padStart(2, '0')}`
+  academicYearEnd.value = `${report.academic_year_end_year}-${String(report.academic_year_end_month).padStart(2, '0')}`
+  await nextTick()
+
+  for (const area of report.areas ?? []) {
+    if (area.area_note) areaNotes[Number(area.master_area_id)] = area.area_note
+    for (const item of area.items ?? []) {
+      const milestoneId = Number(item.master_milestone_id)
+      selectedMilestones[milestoneId] = { progress: item.progress_code }
+    }
+    expandedAreaIds.value.push(Number(area.master_area_id))
+  }
+
+  editingDraftId.value = Number(report.id)
+  detailDialog.value = false
+  createDialog.value = true
+}
+const publishReport = async () => {
+  const report = activeReport.value
+  if (!report || report.status !== 'draft' || !isReportOwner(report)) return
+  if (!window.confirm('After publishing, this report cannot be edited. Publish it now?')) return
+  publishing.value = true
+  try {
+    const { data } = await api.post(`/milestone-reports/${report.id}/publish`)
+    activeReport.value = data.data
+    await fetchReports()
+    showSnackbar(data.message ?? 'Milestone report published.')
+  } catch (error) {
+    showSnackbar(errorMessage(error, 'Failed to publish the report.'), 'error')
+  } finally {
+    publishing.value = false
   }
 }
 const downloadPdf = async () => {
